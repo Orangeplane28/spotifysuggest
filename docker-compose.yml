@@ -1,0 +1,71 @@
+# =============================================================================
+# docker-compose.yml — spotifysuggest
+# Context-Aware Next-Song Recommendation
+# =============================================================================
+#
+# Defines development services for the spotifysuggest project.
+#
+# Start all services:
+#   docker compose up
+#
+# Run a specific one-off pipeline command:
+#   docker compose run --rm pipeline python -m src.convert_to_parquet
+#
+# TODO: Add a Jupyter service for exploratory notebook work.
+# TODO: Add a PostgreSQL service if a metadata/results database is needed later.
+# TODO: Add GPU reservation for the pipeline service when running OpenL3 on GPU.
+# =============================================================================
+
+version: "3.9"
+
+services:
+
+  # ---------------------------------------------------------------------------
+  # pipeline
+  # Main development container.  All data directories are bind-mounted from
+  # the host so that outputs persist between runs and intermediate files can
+  # be inspected without entering the container.
+  # ---------------------------------------------------------------------------
+  pipeline:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: spotifysuggest:dev
+    container_name: spotifysuggest_pipeline
+    volumes:
+      # Mount source code for live editing without rebuilding.
+      - .:/app
+      # Persist data directories on the host.
+      - ./data:/app/data
+      - ./outputs:/app/outputs
+    environment:
+      # Override LOG_LEVEL at runtime: LOG_LEVEL=DEBUG docker compose up
+      - LOG_LEVEL=${LOG_LEVEL:-INFO}
+      # Spotify API credentials — populate in a .env file (never commit .env).
+      - SPOTIFY_CLIENT_ID=${SPOTIFY_CLIENT_ID:-}
+      - SPOTIFY_CLIENT_SECRET=${SPOTIFY_CLIENT_SECRET:-}
+    # Keep the container alive for interactive use.
+    # TODO: Replace with a proper entrypoint once pipeline orchestration exists.
+    command: >
+      bash -c "echo 'spotifysuggest dev container running.' && tail -f /dev/null"
+    # TODO: Add resource limits (mem_limit, cpus) for reproducible benchmarks.
+
+  # ---------------------------------------------------------------------------
+  # test
+  # Runs the full pytest suite inside the container.
+  # Usage: docker compose run --rm test
+  # ---------------------------------------------------------------------------
+  test:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: spotifysuggest:dev
+    container_name: spotifysuggest_test
+    volumes:
+      - .:/app
+    environment:
+      - LOG_LEVEL=WARNING
+    command: pytest tests/ -v --tb=short
+    profiles:
+      # Only started when explicitly requested: docker compose --profile test up
+      - test
