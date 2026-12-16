@@ -63,7 +63,7 @@ pip install -r requirements.txt
 python -m spotifysuggest.evaluate --config configs/default.yaml --out runs/baselines
 
 # Override any config field
-python -m spotifysuggest.evaluate --config configs/default.yaml --set timezone=America/Sao_Paulo
+python -m spotifysuggest.evaluate --config configs/default.yaml --set timezone=Europe/Berlin
 
 # Dry run on a synthetic history (exercises the code, says nothing about real music)
 python -m spotifysuggest.synthetic data/synthetic
@@ -101,5 +101,5 @@ tests/
   November 2024), so audio has to come from another source, and some tracks will
   have none. The audio model ranks tracks without an embedding last, and reports
   coverage.
-- Spotify stores timestamps in UTC. The hour feature is only meaningful once
-  `timezone` is set, and moving between time zones isn't handled.
+- Spotify stores timestamps in UTC. They are converted to one fixed `timezone`
+  (America/Los_Angeles in the default config), so hours from travel are off.
