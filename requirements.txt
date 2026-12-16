@@ -1,63 +1,6 @@
-# =============================================================================
-# requirements.txt
-# Context-Aware Next-Song Recommendation — spotifysuggest
-# =============================================================================
-#
-# All core dependencies for the full project are listed here, even if the
-# current scaffold does not yet exercise every package.
-#
-# Pin exact versions before moving to production to ensure reproducible builds.
-# The version ranges below reflect known-compatible ranges at time of writing;
-# update them after running `pip-compile` or `pip freeze` in a clean environment.
-#
-# TODO: Split into requirements.txt (runtime) and requirements-dev.txt (dev/test)
-#       once the project graduates beyond the scaffold stage.
-# =============================================================================
-
-# ---------------------------------------------------------------------------
-# Data I/O & manipulation
-# ---------------------------------------------------------------------------
-pandas>=2.0,<3.0
-numpy>=1.24,<2.0
-pyarrow>=14.0,<16.0          # Parquet read/write; also powers pandas Parquet backend
-
-# ---------------------------------------------------------------------------
-# Audio processing & embeddings
-# ---------------------------------------------------------------------------
-openl3>=0.4.2                # Pre-trained deep audio embeddings (TensorFlow backend)
-soundfile>=0.12.1            # Audio file I/O (WAV, FLAC, OGG)
-resampy>=0.4.3               # High-quality audio resampling
-librosa>=0.10.1              # Optional: additional audio feature utilities
-
-# ---------------------------------------------------------------------------
-# Machine learning & similarity search
-# ---------------------------------------------------------------------------
-scikit-learn>=1.3,<2.0       # L2 normalisation, PCA, nearest neighbours
-# faiss-cpu>=1.7.4           # TODO: Uncomment for approximate NN at large scale
-#                            #       Use faiss-gpu if GPU inference is available
-
-# ---------------------------------------------------------------------------
-# Dimensionality reduction & visualisation
-# ---------------------------------------------------------------------------
-matplotlib>=3.7,<4.0
-umap-learn>=0.5.5            # Non-linear dimensionality reduction for embedding vis
-# seaborn>=0.13              # TODO: Uncomment for enhanced statistical plots
-
-# ---------------------------------------------------------------------------
-# HTTP / Spotify API client
-# ---------------------------------------------------------------------------
-spotipy>=2.23.0              # Unofficial Spotify Web API wrapper
-requests>=2.31.0             # HTTP client (used by spotipy and direct API calls)
-python-dotenv>=1.0.0         # Load .env for Spotify API credentials
-
-# ---------------------------------------------------------------------------
-# CLI & config
-# ---------------------------------------------------------------------------
-# click>=8.1                 # TODO: Switch from argparse to click if CLI grows
-
-# ---------------------------------------------------------------------------
-# Development & testing
-# ---------------------------------------------------------------------------
-pytest>=7.4
-pytest-cov>=4.1              # Coverage reporting
-# hypothesis>=6.90           # TODO: Add property-based testing once scaffold matures
+numpy>=1.26
+pandas>=2.1
+scipy>=1.11
+PyYAML>=6.0
+matplotlib>=3.8
+pytest>=8.0
