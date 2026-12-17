@@ -17,7 +17,8 @@ embeddings isn't written yet.
 
 Spotify's "Extended streaming history" export (requested from the account privacy
 settings, takes a few days) is a set of JSON files with one record per play. I put
-them in `data/raw/`, which git ignores.
+them in `data/raw/`, which git ignores. The smaller basic export also loads, but
+it has no song IDs or skip flags, so it gives rougher data.
 
 Plays are grouped into sessions, with a new session starting after a 30-minute
 break. Times are converted from UTC to Madison time for the time-of-day signal.
@@ -30,7 +31,7 @@ a break.
 There are three simple baselines and the audio model:
 
 - `popularity`: my most-played songs.
-- `recent`: songs from my last 50 plays, more recent ones first.
+- `recent`: songs from my last 50 plays, with recent and repeated ones first.
 - `cooccurrence`: songs that usually came right after the current one.
 - `audio`: songs that sound like the current one, like the session so far, and
   like what I usually play at this hour, weighted 0.5 / 0.3 / 0.2.
@@ -46,10 +47,10 @@ a miss, and the results say how often that happens. Every play that follows
 another one in the same session is a test case, and replaying a song counts as a
 correct answer.
 
-For each test case I record where the right song ranked, and report MRR and the
-hit rate in the top 1, 5, 10 and 20. When several songs share the same score, the
-result is averaged over their possible orderings, so a model can't get lucky on
-how ties happen to be sorted. Results are also split into songs from my last 50
+For each test case I record where the right song ranked, and report the hit
+rate in the top 1, 5, 10 and 20, plus MRR (the average of 1 / rank). When
+several songs share the same score, the result is averaged over their possible
+orderings, so a model can't get lucky on how ties happen to be sorted. Results are also split into songs from my last 50
 plays and songs I hadn't played recently. The `recent` baseline can't do anything
 with the second group, so that's where the audio model has to show it's useful.
 Confidence intervals come from resampling whole sessions, because plays within a
@@ -64,7 +65,10 @@ python -m spotifysuggest.plot runs/baselines --out results
 pytest
 ```
 
-Any setting in `configs/default.yaml` can be changed from the command line with
+Each run saves its settings, a results table and the outcome of every test case
+to the output folder. The plot script draws the hit rate for each model against
+random guessing, and the comparison between recent and not-recent songs. Any
+setting in `configs/default.yaml` can be changed from the command line with
 `--set`, for example `--set test_fraction=0.1`. Without real data, the commands
 below run everything on a fake history:
 
