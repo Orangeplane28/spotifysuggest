@@ -1,298 +1,97 @@
 # spotifysuggest
 
-**Context-Aware Next-Song Recommendation Using OpenL3 Audio Embeddings and Spotify Listening History**
+A next-song recommender built on my own Spotify listening history. Given what I'm
+listening to right now, it ranks every song I know and checks how close to the top
+the song I actually played next ends up.
 
----
+Most of what I play is stuff I played recently, so just replaying recent songs is
+already a good predictor. What I want to find out is whether knowing what songs
+sound like helps on top of that, mainly for the songs I haven't played in a
+while.
 
-## Goal
+The pipeline and evaluation are done and tested on fake data. Real results are
+waiting on my Spotify export, and the step that downloads audio and turns it into
+embeddings isn't written yet.
 
-`spotifysuggest` is a personalized music recommendation system that predicts
-the next best song after the current one by combining **what a song actually
-sounds like** with **your personal listening context**.
+## Data
 
-Rather than relying on popularity signals or simple genre metadata, the system
-represents each song as a dense audio embedding derived directly from the
-audio waveform using OpenL3.  These embeddings are joined with three layers of
-personal listening context:
+Spotify's "Extended streaming history" export (requested from the account privacy
+settings, takes a few days) is a set of JSON files with one record per play. I put
+them in `data/raw/`, which git ignores. The smaller basic export also loads, but
+it has no song IDs or skip flags, so it gives rougher data.
 
-1. **Current-song similarity** — recommend songs that sound like what you are
-   playing right now.
-2. **Recent-session context** — recommend songs that fit the mood of your
-   current listening session.
-3. **Time-of-day preference** — recommend songs that match what you tend to
-   listen to at this hour.
+Plays are grouped into sessions, with a new session starting after a 30-minute
+break. Times are converted from UTC to Madison time for the time-of-day signal.
+Skipped plays (marked as skipped, or shorter than 30 seconds) are then removed.
+They're removed after the sessions are built, so a run of skips doesn't look like
+a break.
 
----
+## Models
 
-## Why OpenL3?
+There are three simple baselines and the audio model:
 
-[OpenL3](https://github.com/marl/openl3) (Open L3-Net) is a deep audio
-embedding model trained on self-supervised audio-visual correspondence.  Given
-a short audio segment it returns a dense vector that encodes the sonic
-character of the track — timbre, texture, rhythm — without any labelled
-training data.
+- `popularity`: my most-played songs.
+- `recent`: songs from my last 50 plays, with recent and repeated ones first.
+- `cooccurrence`: songs that usually came right after the current one.
+- `audio`: songs that sound like the current one, like the session so far, and
+  like what I usually play at this hour, weighted 0.5 / 0.3 / 0.2.
 
-Compared to alternatives:
+The audio model takes precomputed embeddings from an `.npz` file.
 
-| Approach | Limitation |
-|---|---|
-| Spotify audio features API | High-level scalars (energy, valence, tempo); captures less sonic nuance |
-| MFCC / spectral features | Hand-crafted; miss high-level timbral patterns |
-| Genre / tag metadata | Coarse; misses within-genre variation |
-| **OpenL3 embeddings** | Learned from audio itself; rich, continuous representation |
+## How it's evaluated
 
-OpenL3 is open-source, runs locally (no API quota), and works on any audio
-file or preview clip.
+The first 80% of my history is used to fit the models and the last 20% is used
+for testing, split by time, so the models never see the future. Only songs heard
+in the first 80% can be recommended. A test song I'd never heard before counts as
+a miss, and the results say how often that happens. Every play that follows
+another one in the same session is a test case, and replaying a song counts as a
+correct answer.
 
----
+For each test case I record where the right song ranked, and report the hit
+rate in the top 1, 5, 10 and 20, plus MRR (the average of 1 / rank). When
+several songs share the same score, the result is averaged over their possible
+orderings, so a model can't get lucky on how ties happen to be sorted. Results are also split into songs from my last 50
+plays and songs I hadn't played recently. The `recent` baseline can't do anything
+with the second group, so that's where the audio model has to show it's useful.
+Confidence intervals come from resampling whole sessions, because plays within a
+session aren't independent.
 
-## Why PyArrow + Parquet?
-
-Raw Spotify exports are CSV files.  The pipeline converts them to
-[Apache Parquet](https://parquet.apache.org/) at the first stage and keeps all
-intermediate datasets in Parquet throughout.
-
-Benefits:
-
-- **Columnar storage** — analytical reads (filtering, aggregation) touch only
-  the columns they need, which is significantly faster than CSV row scans.
-- **Strong typing** — column schemas are encoded in the file, catching
-  data-quality issues early.
-- **Compression** — repeated string values (track URIs, artist names) are
-  dictionary-encoded automatically, reducing on-disk size.
-- **Ecosystem interoperability** — Parquet is natively supported by pandas,
-  PyArrow, DuckDB, Apache Spark, and most data-warehouse tools.
-
-[PyArrow](https://arrow.apache.org/docs/python/) is used as the read/write
-backend for all Parquet I/O, providing a zero-copy bridge between Arrow
-in-memory tables and pandas DataFrames.
-
----
-
-## Why Docker?
-
-The Docker setup ensures:
-
-- **Reproducibility** — all system-level dependencies (libsndfile, ffmpeg) and
-  Python packages are pinned and installed into a known-good container image.
-- **Portability** — runs identically on a developer laptop, a Linux server,
-  or a CI runner.
-- **Isolation** — the pipeline cannot accidentally pick up conflicting system
-  libraries.
-- **Ease of onboarding** — a collaborator only needs Docker to run the full
-  pipeline.
-
-The `Dockerfile` and `docker-compose.yml` in this repository are
-development-oriented starters.  Production hardening (multi-stage build,
-non-root user, resource limits, GPU reservation) is noted as TODO items.
-
----
-
-## Planned Data Flow
-
-```
-data/raw/*.csv
-      │
-      │  Stage 1 — convert_to_parquet.py
-      │  Read raw Spotify CSV(s), normalise columns, parse timestamps
-      ▼
-data/processed/listening_events.parquet
-      │
-      │  Stage 2 — preprocess_listening.py
-      │  Clean events, assign session IDs, add time features,
-      │  extract unique track catalogue
-      ├──────────────────────────────► data/processed/tracks.parquet
-      ▼
-data/processed/listening_events.parquet  (enriched)
-      │
-      │  Stage 3 — extract_openl3_embeddings.py
-      │  Load audio files from data/audio_cache/,
-      │  run OpenL3 inference, mean-pool frames → single vector per track
-      ▼
-data/features/openl3_embeddings.parquet
-      │
-      │  Stage 4 — build_song_vectors.py
-      │  Join embeddings + optional Spotify audio features,
-      │  (optionally) reduce dimensionality, L2-normalise
-      ▼
-data/features/song_vectors.parquet
-      │
-      │  Stage 5 — build_temporal_profiles.py
-      │  For each (user, hour_bin): mean of song vectors for plays in that bin
-      ▼
-data/features/temporal_profiles.parquet
-      │
-      ├── recommender.py        (query-time: score & rank candidates)
-      └── evaluate.py           (offline: chronological next-song ranking)
-            │
-            ▼
-      outputs/metrics/metrics.json
-      outputs/figures/*.png
-```
-
----
-
-## Planned Modeling Approach
-
-### Representation
-
-Each song is represented by an L2-normalised dense vector of dimension 512
-(configurable) produced by averaging OpenL3 frame embeddings over the first
-30 seconds of audio.
-
-### Query context
-
-At recommendation time the system builds three query vectors:
-
-| Signal | How constructed |
-|---|---|
-| Current song | Look up the current song's vector in `song_vectors.parquet` |
-| Session context | Mean of the last N (default 10) song vectors in the session |
-| Temporal preference | Per-user mean of song vectors for plays in the current hour bin |
-
-### Scoring
-
-Each candidate song receives a composite score:
-
-```
-score(c) = W_CUR  * cos_sim(current_vec,  c)
-         + W_SES  * cos_sim(session_vec,  c)
-         + W_TMP  * cos_sim(temporal_vec, c)
-```
-
-Default weights: `W_CUR=0.50, W_SES=0.30, W_TMP=0.20` (tunable).
-
-Because all vectors are L2-normalised, cosine similarity equals the dot
-product, enabling fast matrix-vector multiplication.
-
-### Evaluation
-
-Chronological next-song ranking:
-- Split each user's history at 80% by time.
-- For each test event, build a query context from the preceding events and
-  rank all candidates.
-- Measure where the ground-truth next song appears in the ranked list using
-  **Recall@K**, **MRR**, and **NDCG@K**.
-
----
-
-## Repository Structure
-
-```
-spotifysuggest/
-├── data/
-│   ├── raw/                    Raw Spotify CSV export files (not committed)
-│   ├── processed/              Cleaned Parquet datasets
-│   └── features/               Derived feature Parquet files
-│
-├── outputs/
-│   ├── figures/                Matplotlib / UMAP visualisations
-│   └── metrics/                JSON evaluation metric files
-│
-├── src/
-│   ├── __init__.py
-│   ├── config.py               Central config — paths, hyperparameters, flags
-│   ├── utils.py                Shared helpers — logging, Parquet I/O, decorators
-│   ├── convert_to_parquet.py   Stage 1: CSV → Parquet conversion
-│   ├── preprocess_listening.py Stage 2: clean events, sessions, time features
-│   ├── extract_openl3_embeddings.py  Stage 3: OpenL3 audio embedding extraction
-│   ├── build_song_vectors.py   Stage 4: assemble & normalise song vectors
-│   ├── build_temporal_profiles.py    Stage 5: hour-of-day preference profiles
-│   ├── recommender.py          Query-time scoring & ranking
-│   └── evaluate.py             Offline evaluation — Recall@K, MRR, NDCG
-│
-├── notebooks/                  Jupyter notebooks for exploration & visualisation
-│
-├── tests/
-│   ├── __init__.py
-│   ├── conftest.py             Shared pytest fixtures
-│   ├── test_convert_to_parquet.py
-│   ├── test_preprocess_listening.py
-│   ├── test_recommender.py
-│   └── test_evaluate.py
-│
-├── Dockerfile
-├── docker-compose.yml
-├── requirements.txt
-├── .gitignore
-└── README.md
-```
-
----
-
-## Extending the Scaffold
-
-This repository is an **intentional scaffold** — all pipeline stages are
-present as clean module skeletons with docstrings, function signatures, and
-`TODO` markers.  The intended extension path is:
-
-1. **Drop in your Spotify export CSV** into `data/raw/`.
-2. **Confirm the CSV schema** and update `EXPECTED_COLUMNS` / `COLUMN_RENAME_MAP`
-   in `src/convert_to_parquet.py`.
-3. **Download preview audio** (30-second MP3s via Spotify Web API) into
-   `data/audio_cache/` using the `spotipy` client.
-4. **Implement** `load_audio()` and `extract_embedding_for_track()` in
-   `src/extract_openl3_embeddings.py`.
-5. **Implement** session assignment, time features, and profile aggregation
-   in `src/preprocess_listening.py` and `src/build_temporal_profiles.py`.
-6. **Implement** the scoring components in `src/recommender.py` and wire up
-   the full scoring loop.
-7. **Run** `src/evaluate.py` to benchmark Recall@K / MRR / NDCG.
-8. **Iterate** — tune weights, try dimensionality reduction, add Spotify audio
-   features, replace the linear scorer with a learned ranker.
-
----
-
-## Quick Start (Docker)
+## Running it
 
 ```bash
-# Build the image
-docker compose build
-
-# Drop into a shell
-docker compose run --rm pipeline bash
-
-# Run a pipeline stage
-docker compose run --rm pipeline python -m src.convert_to_parquet
-
-# Run tests
-docker compose run --rm test
-```
-
-## Quick Start (local)
-
-```bash
-python -m venv .venv && source .venv/bin/activate
 pip install -r requirements.txt
-
-# Run pipeline stages in order
-python -m src.convert_to_parquet
-python -m src.preprocess_listening
-python -m src.extract_openl3_embeddings
-python -m src.build_song_vectors
-python -m src.build_temporal_profiles
-python -m src.evaluate
-
-# Run tests
-pytest tests/ -v
+python -m spotifysuggest.evaluate --config configs/default.yaml --out runs/baselines
+python -m spotifysuggest.plot runs/baselines --out results
+pytest
 ```
 
----
+Each run saves its settings, a results table and the outcome of every test case
+to the output folder. The plot script draws the hit rate for each model against
+random guessing, and the comparison between recent and not-recent songs. Any
+setting in `configs/default.yaml` can be changed from the command line with
+`--set`, for example `--set test_fraction=0.1`. Without real data, the commands
+below run everything on a fake history:
 
-## Environment Variables
+```bash
+python -m spotifysuggest.synthetic data/synthetic
+python -m spotifysuggest.evaluate --history data/synthetic --out runs/synthetic \
+    --set 'models=[popularity,recent,cooccurrence,audio]' --set embeddings=data/synthetic/embeddings.npz
+```
 
-| Variable | Description | Default |
-|---|---|---|
-| `LOG_LEVEL` | Python logging level | `INFO` |
-| `SPOTIFY_CLIENT_ID` | Spotify Web API client ID | _(unset)_ |
-| `SPOTIFY_CLIENT_SECRET` | Spotify Web API client secret | _(unset)_ |
+The code lives in `spotifysuggest/`, one file per step: `config.py`, `data.py`,
+`models.py`, `evaluate.py`, `plot.py`, plus `synthetic.py` for the fake history.
+The tests check the metrics and models against small examples worked out by hand,
+and run the whole pipeline on fake data.
 
-Store secrets in a `.env` file (see `.gitignore` — it is never committed).
+## Results
 
----
+Pending the export.
 
-## Status
+## Limitations
 
-> **Scaffold stage** — all modules contain correct architecture, signatures,
-> docstrings, and TODO markers.  No substantial pipeline logic is implemented
-> yet.  This is the intended starting point for incremental development.
+This is one person's listening, so the results say something about my habits,
+not about music recommendation in general. Since only songs I already know can be
+recommended, there's a ceiling on how well any model can do. Spotify no longer
+gives developers audio previews, so I plan to get 30-second clips from iTunes
+instead, and some songs won't be found there. All times are converted to Madison
+time, so anything I played while travelling lands in the wrong hour.

@@ -1,0 +1,21 @@
+# Any field of spotifysuggest.config.Config can be set here or overridden on the
+# command line with --set key=value.
+history_dir: data/raw
+timezone: America/Chicago  # Spotify stores UTC; hours are read in this zone
+session_gap_min: 30
+min_ms_played: 30000
+
+test_fraction: 0.2
+
+models: [popularity, recent, cooccurrence]
+recent_window: 50
+recent_decay: 0.9
+session_window: 10
+w_current: 0.5
+w_session: 0.3
+w_hour: 0.2
+embeddings: null
+
+k_values: [1, 5, 10, 20]
+bootstrap: 1000
+seed: 0

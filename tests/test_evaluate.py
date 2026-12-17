@@ -1,157 +1,74 @@
-"""
-test_evaluate.py
-----------------
-Unit tests for ``src.evaluate``.
+import json
 
-Metric functions (recall_at_k, reciprocal_rank, ndcg_at_k) are pure
-functions and can be tested exhaustively with known examples.
-
-TODO: Add fuzz/property-based tests for metric functions using Hypothesis.
-TODO: Add integration test for the full evaluate() pipeline with a tiny
-      synthetic dataset.
-"""
-
-from __future__ import annotations
-
-import math
-
+import pandas as pd
 import pytest
 
-from src.evaluate import (
-    recall_at_k,
-    reciprocal_rank,
-    ndcg_at_k,
-    aggregate_metrics,
-    chronological_train_test_split,
-)
+from spotifysuggest.config import Config
+from spotifysuggest.evaluate import evaluate, iter_queries, run
+from spotifysuggest.plot import plot_by_target, plot_hit_curve
+from spotifysuggest.synthetic import write_history
 
 
-# ---------------------------------------------------------------------------
-# recall_at_k
-# ---------------------------------------------------------------------------
-
-class TestRecallAtK:
-    """Tests for recall_at_k()."""
-
-    def test_returns_one_when_ground_truth_at_position_one(self) -> None:
-        ranked = ["a", "b", "c", "d"]
-        assert recall_at_k(ranked, "a", k=1) == 1.0
-
-    def test_returns_one_when_ground_truth_within_k(self) -> None:
-        ranked = ["a", "b", "c", "d"]
-        assert recall_at_k(ranked, "c", k=3) == 1.0
-
-    def test_returns_zero_when_ground_truth_outside_k(self) -> None:
-        ranked = ["a", "b", "c", "d"]
-        assert recall_at_k(ranked, "d", k=3) == 0.0
-
-    def test_returns_zero_when_ground_truth_not_in_list(self) -> None:
-        ranked = ["a", "b", "c"]
-        assert recall_at_k(ranked, "z", k=5) == 0.0
-
-    def test_k_larger_than_list_length(self) -> None:
-        """k > len(list) should behave as if k == len(list)."""
-        ranked = ["a", "b"]
-        assert recall_at_k(ranked, "b", k=100) == 1.0
+def test_iter_queries_only_test_listens_with_a_predecessor():
+    listens = pd.DataFrame({
+        "item": [0, 1, 2, 3, -1, 4],
+        "session": [0, 0, 1, 2, 2, 2],
+        "hour": [1, 2, 3, 4, 5, 6],
+    })
+    out = list(iter_queries(listens, n_train=3, history=2))
+    # Position 3 starts a session: not a query. Positions 4 and 5 are.
+    assert [j for j, _ in out] == [4, 5]
+    _, c = out[1]
+    assert c.current == -1
+    assert c.session == (3, -1)
+    assert c.recent == (3, -1)
+    assert c.hour == 6
 
 
-# ---------------------------------------------------------------------------
-# reciprocal_rank
-# ---------------------------------------------------------------------------
+def test_run_end_to_end(tmp_path):
+    data = write_history(tmp_path / "data", n_sessions=120, seed=1)
+    config = Config(
+        history_dir=str(data),
+        models=("popularity", "recent", "cooccurrence", "audio"),
+        embeddings=str(data / "embeddings.npz"),
+        bootstrap=200,
+    )
+    summary = run(config, tmp_path / "run")
+    report = json.loads((tmp_path / "run" / "metrics.json").read_text())
+    queries = pd.read_csv(tmp_path / "run" / "queries.csv")
 
-class TestReciprocalRank:
-    """Tests for reciprocal_rank()."""
+    assert report["data"]["test_queries"] > 0
+    assert len(queries) == report["data"]["test_queries"] * len(config.models)
+    assert (queries.loc[queries["cold"], "rr"] == 0).all()
+    for m in summary.values():
+        lo, hi = m["rr_ci95"]
+        assert 0 <= lo <= m["rr"] <= hi <= 1
+        assert m["hit@1"] <= m["hit@5"] <= m["hit@10"] <= m["hit@20"]
+        assert m["repeat"]["queries"] + m["new"]["queries"] == m["warm"]["queries"]
 
-    def test_rank_one(self) -> None:
-        assert reciprocal_rank(["a", "b", "c"], "a") == pytest.approx(1.0)
-
-    def test_rank_two(self) -> None:
-        assert reciprocal_rank(["a", "b", "c"], "b") == pytest.approx(0.5)
-
-    def test_rank_five(self) -> None:
-        ranked = ["a", "b", "c", "d", "e"]
-        assert reciprocal_rank(ranked, "e") == pytest.approx(0.2)
-
-    def test_not_found_returns_zero(self) -> None:
-        assert reciprocal_rank(["a", "b", "c"], "z") == pytest.approx(0.0)
-
-    def test_empty_list_returns_zero(self) -> None:
-        assert reciprocal_rank([], "a") == pytest.approx(0.0)
-
-
-# ---------------------------------------------------------------------------
-# ndcg_at_k
-# ---------------------------------------------------------------------------
-
-class TestNdcgAtK:
-    """Tests for ndcg_at_k()."""
-
-    def test_rank_one_returns_one(self) -> None:
-        """Ground truth at rank 1 → NDCG = 1 / log2(2) = 1.0."""
-        assert ndcg_at_k(["a", "b", "c"], "a", k=5) == pytest.approx(1.0)
-
-    def test_rank_two_correct_value(self) -> None:
-        """Ground truth at rank 2 → NDCG = 1 / log2(3) ≈ 0.631."""
-        expected = 1.0 / math.log2(3)
-        assert ndcg_at_k(["a", "b", "c"], "b", k=5) == pytest.approx(expected)
-
-    def test_beyond_k_returns_zero(self) -> None:
-        """Ground truth outside top-K should give NDCG = 0.0."""
-        ranked = ["a", "b", "c", "d", "e"]
-        assert ndcg_at_k(ranked, "e", k=3) == pytest.approx(0.0)
-
-    def test_not_found_returns_zero(self) -> None:
-        assert ndcg_at_k(["a", "b"], "z", k=10) == pytest.approx(0.0)
+    again = run(config, tmp_path / "run2")
+    assert again == summary  # deterministic, bootstrap included
 
 
-# ---------------------------------------------------------------------------
-# aggregate_metrics
-# ---------------------------------------------------------------------------
-
-class TestAggregateMetrics:
-    """Tests for aggregate_metrics()."""
-
-    def test_empty_input_returns_empty_dict(self) -> None:
-        result = aggregate_metrics([], k_values=[1, 5, 10])
-        assert result == {}
-
-    def test_mrr_correct_for_single_query(self) -> None:
-        per_query = [{"rr": 0.5}]
-        result = aggregate_metrics(per_query, k_values=[])
-        assert result["mrr"] == pytest.approx(0.5)
-
-    def test_recall_keys_present(self) -> None:
-        per_query = [{"recall_at_10": 1.0, "ndcg_at_10": 0.5, "rr": 1.0}]
-        result = aggregate_metrics(per_query, k_values=[10])
-        assert "mean_recall_at_10" in result
-        assert "mean_ndcg_at_10" in result
-
-    def test_n_queries_field(self) -> None:
-        per_query = [{"rr": 1.0}, {"rr": 0.5}]
-        result = aggregate_metrics(per_query, k_values=[])
-        assert result["n_queries"] == 2
+def test_no_test_queries_is_an_error():
+    # Every listen is its own session, so no query has a predecessor.
+    t0 = pd.Timestamp("2024-01-01", tz="UTC")
+    listens = pd.DataFrame({
+        "ts": [t0 + pd.Timedelta(hours=h) for h in range(10)],
+        "track_id": list("abcdeabcde"),
+        "session": range(10),
+        "hour": 0,
+    })
+    with pytest.raises(ValueError, match="no test queries"):
+        evaluate(Config(), listens)
 
 
-# ---------------------------------------------------------------------------
-# chronological_train_test_split
-# ---------------------------------------------------------------------------
-
-class TestChronologicalTrainTestSplit:
-    """Tests for chronological_train_test_split()."""
-
-    def test_returns_two_dataframes(self, sample_listening_events) -> None:
-        """Should return a tuple of two DataFrames."""
-        train, test = chronological_train_test_split(sample_listening_events)
-        import pandas as pd
-        assert isinstance(train, pd.DataFrame)
-        assert isinstance(test, pd.DataFrame)
-
-    def test_no_temporal_leakage(self, sample_listening_events) -> None:
-        """All train events should occur before all test events."""
-        # TODO: Implement once split is real (currently returns empty test).
-        pytest.skip("TODO: implement when split is real.")
-
-    def test_split_ratio_respected(self, sample_listening_events) -> None:
-        """Row count ratio should approximate the configured split ratio."""
-        # TODO: Implement once split is real.
-        pytest.skip("TODO: implement when split is real.")
+def test_plots_are_written(tmp_path):
+    data = write_history(tmp_path / "data", n_sessions=80, seed=2)
+    run(Config(history_dir=str(data), bootstrap=50), tmp_path / "run")
+    report = json.loads((tmp_path / "run" / "metrics.json").read_text())
+    queries = pd.read_csv(tmp_path / "run" / "queries.csv")
+    plot_hit_curve(report, tmp_path / "hit.png")
+    plot_by_target(queries, tmp_path / "by_target.png")
+    assert (tmp_path / "hit.png").stat().st_size > 0
+    assert (tmp_path / "by_target.png").stat().st_size > 0
