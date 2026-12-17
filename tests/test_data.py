@@ -40,13 +40,14 @@ def test_load_extended_export(tmp_path):
     records = [
         play("2024-01-01T10:05:00Z", "b"),
         play("2024-01-01T10:00:00Z", "a", skipped=None),
+        {k: v for k, v in play("2024-01-01T10:10:00Z", "c").items() if k != "skipped"},
         {**play("2024-01-01T11:00:00Z", "x"), "spotify_track_uri": None},  # podcast
     ]
     (tmp_path / "Streaming_History_Audio_2024.json").write_text(json.dumps(records))
     (tmp_path / "Playlist1.json").write_text(json.dumps({"playlists": []}))  # ignored
     events = load_history(tmp_path)
-    assert events["track_id"].tolist() == ["a", "b"]  # sorted by time, podcast gone
-    assert events["skipped"].tolist() == [False, False]  # null skip -> False
+    assert events["track_id"].tolist() == ["a", "b", "c"]  # sorted by time, podcast gone
+    assert events["skipped"].tolist() == [False] * 3  # null or missing skip -> False
     assert str(events["ts"].dt.tz) == "UTC"
 
 

@@ -119,17 +119,17 @@ def evaluate(config: Config, listens: pd.DataFrame) -> tuple[pd.DataFrame, dict]
                 metrics = tie_aware_metrics(greater, ties, config.k_values)
             rows.append({**base, "model": name, **metrics})
 
+    if not rows:
+        raise ValueError("no test queries: the test period has no session with two listens")
     queries = pd.DataFrame(rows)
     info = {
         "train_listens": len(train),
         "test_listens": len(test),
-        "test_queries": int(queries["query"].nunique()) if len(queries) else 0,
-        "test_sessions": int(queries["session"].nunique()) if len(queries) else 0,
+        "test_queries": int(queries["query"].nunique()),
+        "test_sessions": int(queries["session"].nunique()),
         "catalog_size": len(catalog),
-        "cold_target_share": float(queries.drop_duplicates("query")["cold"].mean())
-        if len(queries) else 0.0,
-        "repeat_target_share": float(queries.drop_duplicates("query")["repeat"].mean())
-        if len(queries) else 0.0,
+        "cold_target_share": float(queries.drop_duplicates("query")["cold"].mean()),
+        "repeat_target_share": float(queries.drop_duplicates("query")["repeat"].mean()),
         "train_period": [str(train["ts"].min()), str(train["ts"].max())],
         "test_period": [str(test["ts"].min()), str(test["ts"].max())],
     }
@@ -167,8 +167,17 @@ def summarize(queries: pd.DataFrame, config: Config) -> dict:
             entry[f"{c}_ci95"] = session_bootstrap(
                 q[c].to_numpy(), q["session"].to_numpy(), config.bootstrap, rng
             )
-        warm = q[~q["cold"]]
-        entry["warm"] = {c: float(warm[c].mean()) for c in metric_cols}
+        # Repeats are where the recent baseline is strong; new songs (in the catalog
+        # but not played in the last recent_window listens) are where audio could help.
+        groups = {
+            "warm": ~q["cold"],
+            "repeat": q["repeat"],
+            "new": ~q["cold"] & ~q["repeat"],
+        }
+        for group, mask in groups.items():
+            n = int(mask.sum())
+            entry[group] = {c: float(q.loc[mask, c].mean()) if n else None for c in metric_cols}
+            entry[group]["queries"] = n
         summary[name] = entry
     return summary
 

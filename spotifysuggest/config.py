@@ -46,6 +46,8 @@ class Config:
             raise ValueError(f"unknown models {sorted(unknown)}, choose from {MODEL_NAMES}")
         if "audio" in self.models and not self.embeddings:
             raise ValueError("the audio model needs an embeddings file")
+        if not self.k_values or self.k_values[0] < 1:
+            raise ValueError("k_values must be positive integers")
         if not 0.0 < self.test_fraction < 1.0:
             raise ValueError("test_fraction must be in (0, 1)")
         if not 0.0 < self.recent_decay <= 1.0:

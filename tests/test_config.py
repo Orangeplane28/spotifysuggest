@@ -31,6 +31,11 @@ def test_audio_needs_embeddings():
     Config(models=("audio",), embeddings="e.npz")
 
 
+def test_bad_k_is_rejected():
+    with pytest.raises(ValueError):
+        Config(k_values=(0, 10))
+
+
 def test_unknown_model_is_rejected():
     with pytest.raises(ValueError):
         Config(models=("svd",))
