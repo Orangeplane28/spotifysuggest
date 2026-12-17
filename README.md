@@ -1,121 +1,83 @@
 # spotifysuggest
 
-Next-song recommendation from my own Spotify listening history. Given the song
-that just finished, the rest of the session and the time of day, every known
-track gets ranked, and the metric is where the song I actually played next lands.
+A next-song recommender built on my own Spotify listening history. Given what I'm
+listening to right now, it ranks every song I know and checks how close to the top
+the song I actually played next ends up.
 
-The question I want to answer is whether knowing what songs sound like (audio
-embeddings) helps beyond what listening behaviour already tells you, especially
-for songs I haven't played recently. Personal listening is repetitive, so "play
-something from the last hour again" is a strong baseline, and any gain from audio
-has to show up on the songs that baseline can't predict.
+Most of what I play is stuff I played recently, so just replaying recent songs is
+already a good predictor. What I want to find out is whether knowing what songs
+sound like helps on top of that, mainly for the songs I haven't played in a
+while.
 
-Status: the data pipeline, the three baselines, the audio scorer, evaluation and
-plots are done and tested on synthetic data. Fetching audio and computing
-embeddings is not written yet, and there are no real results until my export
-arrives.
+The pipeline and evaluation are done and tested on fake data. Real results are
+waiting on my Spotify export, and the step that downloads audio and turns it into
+embeddings isn't written yet.
 
-## How it works
+## Data
 
-`data.py` reads the JSON files from Spotify's export. Plays are split into
-sessions wherever there is a pause longer than 30 minutes, timestamps are
-converted from UTC to local time (America/Chicago by default) for the
-hour-of-day feature, and then skips are dropped. A play counts as a skip if
-Spotify marks it `skipped` or it lasted under 30 s. Sessions are cut before skips
-are removed so that a run of skipped songs doesn't look like a pause.
+Spotify's "Extended streaming history" export (requested from the account privacy
+settings, takes a few days) is a set of JSON files with one record per play. I put
+them in `data/raw/`, which git ignores.
 
-Each model is fitted on the training listens and then scores every catalog track
-for a query:
+Plays are grouped into sessions, with a new session starting after a 30-minute
+break. Times are converted from UTC to Madison time for the time-of-day signal.
+Skipped plays (marked as skipped, or shorter than 30 seconds) are then removed.
+They're removed after the sessions are built, so a run of skips doesn't look like
+a break.
 
-| Model | Scores a track by |
-|---|---|
-| `popularity` | how often it was played in the training period |
-| `recent` | `sum(decay**age)` over the last 50 listens, so recently played songs come first |
-| `cooccurrence` | how often it followed the current song within a training session |
-| `audio` | `0.5·cos(current) + 0.3·cos(session mean) + 0.2·cos(mean song at this hour)` over track embeddings |
+## Models
 
-`recent` and `cooccurrence` break ties by popularity, so tracks they know nothing
-about still get a sensible order. The audio model ranks tracks without an
-embedding last.
+There are three simple baselines and the audio model:
 
-## Evaluation
+- `popularity`: my most-played songs.
+- `recent`: songs from my last 50 plays, more recent ones first.
+- `cooccurrence`: songs that usually came right after the current one.
+- `audio`: songs that sound like the current one, like the session so far, and
+  like what I usually play at this hour, weighted 0.5 / 0.3 / 0.2.
 
-The aim is to avoid the usual ways next-item numbers come out too optimistic:
+The audio model takes precomputed embeddings from an `.npz` file.
 
-- **Chronological split.** The last 20% of listens by time are held out. A
-  session belongs to the side where it starts, so none is split.
-- **Catalog from training only.** Candidates are tracks heard in the training
-  period. Building the catalog from the full history would mean every model only
-  picks among songs I'm going to play anyway. Test songs never heard before count
-  as misses, and their share is reported.
-- **Everything fitted on train.** Popularity, transition counts and hour-of-day
-  profiles come from training listens only. A query's context can use any earlier
-  listen, since a live system would have seen it.
-- **Repeats count.** Predicting a song played earlier is correct, not something to
-  filter out.
-- **Ties are random.** When the target shares its score with other tracks, the
-  metrics are averaged over every position it could take. A model that scores
-  everything equally gets chance-level numbers, whatever the sort order.
-- **Session-level bootstrap.** Queries in one session are correlated, so the 95%
-  intervals for MRR and Hit@10 resample whole sessions.
+## How it's evaluated
 
-A query is any test listen with an earlier listen in the same session. The
-reported metrics are MRR over the full ranking, plus Hit@K and NDCG@K for K = 1,
-5, 10, 20. They are also broken down into repeat targets (played in the last 50
-listens) and new ones (in the catalog but not played recently). On new songs
-`recent` falls back to plain popularity, so that split is the one that matters
-for the audio question.
+The first 80% of my history is used to fit the models and the last 20% is used
+for testing, split by time, so the models never see the future. Only songs heard
+in the first 80% can be recommended. A test song I'd never heard before counts as
+a miss, and the results say how often that happens. Every play that follows
+another one in the same session is a test case, and replaying a song counts as a
+correct answer.
 
-## Getting the data
+For each test case I record where the right song ranked, and report MRR and the
+hit rate in the top 1, 5, 10 and 20. When several songs share the same score, the
+result is averaged over their possible orderings, so a model can't get lucky on
+how ties happen to be sorted. Results are also split into songs from my last 50
+plays and songs I hadn't played recently. The `recent` baseline can't do anything
+with the second group, so that's where the audio model has to show it's useful.
+Confidence intervals come from resampling whole sessions, because plays within a
+session aren't independent.
 
-In Spotify's account privacy settings, request "Extended streaming history". It
-takes a few days. Unzip it into `data/raw/` (ignored by git). The JSON files
-there (`Streaming_History_Audio_*.json`) have track URIs, skip flags and
-millisecond play times. The smaller "Account data" export
-(`StreamingHistory_music_*.json`) loads too, but it has no URIs or skip flags, so
-tracks are keyed by artist and title and only the 30 s rule detects skips.
-
-## Usage
+## Running it
 
 ```bash
 pip install -r requirements.txt
-
 python -m spotifysuggest.evaluate --config configs/default.yaml --out runs/baselines
 python -m spotifysuggest.plot runs/baselines --out results
+pytest
+```
 
-# Any config field can be overridden
-python -m spotifysuggest.evaluate --config configs/default.yaml --set test_fraction=0.1
+Any setting in `configs/default.yaml` can be changed from the command line with
+`--set`, for example `--set test_fraction=0.1`. Without real data, the commands
+below run everything on a fake history:
 
-# Dry run on a synthetic history: exercises the code, says nothing about real music
+```bash
 python -m spotifysuggest.synthetic data/synthetic
 python -m spotifysuggest.evaluate --history data/synthetic --out runs/synthetic \
     --set 'models=[popularity,recent,cooccurrence,audio]' --set embeddings=data/synthetic/embeddings.npz
 ```
 
-Each run writes `config.yaml`, `metrics.json`, a `metrics.md` table and a
-per-query `queries.csv`. The audio model takes an `.npz` file with `track_ids`
-and `vectors` arrays.
-
-## Layout
-
-```
-spotifysuggest/
-  config.py      frozen dataclass, YAML file, --set overrides
-  data.py        export loading, sessions, local hour, skip filter, split, catalog
-  models.py      the four scorers and the embedding loader
-  evaluate.py    query loop, tie-aware metrics, bootstrap, CLI
-  plot.py        Hit@K curve, repeat vs new MRR with CIs
-  synthetic.py   fake history for tests and dry runs
-configs/default.yaml
-tests/
-```
-
-## Tests
-
-`pytest` runs 38 tests. They check the metrics against hand-computed values (ties
-included), each model's scores on tiny examples, sessions, skips, time zones and
-the split on hand-built histories, both export formats, and a full run on
-synthetic data, including that two runs give identical results.
+The code lives in `spotifysuggest/`, one file per step: `config.py`, `data.py`,
+`models.py`, `evaluate.py`, `plot.py`, plus `synthetic.py` for the fake history.
+The tests check the metrics and models against small examples worked out by hand,
+and run the whole pipeline on fake data.
 
 ## Results
 
@@ -123,13 +85,9 @@ Pending the export.
 
 ## Limitations
 
-- One listener, so the results describe my habits, not music recommendation in
-  general.
-- Only tracks from the training period can be recommended. That's realistic for a
-  history-based recommender, but it caps Hit@K, which is why the share of
-  never-heard test songs is reported.
-- Spotify stopped giving new apps preview clips and audio features in November
-  2024. The plan is to embed 30 s previews from the iTunes Search API instead.
-  Some tracks won't match, so coverage will be reported with the results.
-- Timestamps are converted to one fixed time zone, so hours from listening while
-  travelling are off.
+This is one person's listening, so the results say something about my habits,
+not about music recommendation in general. Since only songs I already know can be
+recommended, there's a ceiling on how well any model can do. Spotify no longer
+gives developers audio previews, so I plan to get 30-second clips from iTunes
+instead, and some songs won't be found there. All times are converted to Madison
+time, so anything I played while travelling lands in the wrong hour.
