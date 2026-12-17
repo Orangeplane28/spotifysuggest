@@ -1,9 +1,11 @@
 import json
 
 import pandas as pd
+import pytest
 
 from spotifysuggest.config import Config
-from spotifysuggest.evaluate import iter_queries, run
+from spotifysuggest.evaluate import evaluate, iter_queries, run
+from spotifysuggest.plot import plot_by_target, plot_hit_curve
 from spotifysuggest.synthetic import write_history
 
 
@@ -42,6 +44,31 @@ def test_run_end_to_end(tmp_path):
         lo, hi = m["rr_ci95"]
         assert 0 <= lo <= m["rr"] <= hi <= 1
         assert m["hit@1"] <= m["hit@5"] <= m["hit@10"] <= m["hit@20"]
+        assert m["repeat"]["queries"] + m["new"]["queries"] == m["warm"]["queries"]
 
     again = run(config, tmp_path / "run2")
     assert again == summary  # deterministic, bootstrap included
+
+
+def test_no_test_queries_is_an_error():
+    # Every listen is its own session, so no query has a predecessor.
+    t0 = pd.Timestamp("2024-01-01", tz="UTC")
+    listens = pd.DataFrame({
+        "ts": [t0 + pd.Timedelta(hours=h) for h in range(10)],
+        "track_id": list("abcdeabcde"),
+        "session": range(10),
+        "hour": 0,
+    })
+    with pytest.raises(ValueError, match="no test queries"):
+        evaluate(Config(), listens)
+
+
+def test_plots_are_written(tmp_path):
+    data = write_history(tmp_path / "data", n_sessions=80, seed=2)
+    run(Config(history_dir=str(data), bootstrap=50), tmp_path / "run")
+    report = json.loads((tmp_path / "run" / "metrics.json").read_text())
+    queries = pd.read_csv(tmp_path / "run" / "queries.csv")
+    plot_hit_curve(report, tmp_path / "hit.png")
+    plot_by_target(queries, tmp_path / "by_target.png")
+    assert (tmp_path / "hit.png").stat().st_size > 0
+    assert (tmp_path / "by_target.png").stat().st_size > 0

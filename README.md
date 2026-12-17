@@ -52,7 +52,10 @@ optimistic:
   intervals for MRR and Hit@10 come from resampling whole sessions.
 
 Metrics are MRR over the full ranking (not truncated), plus Hit@K and NDCG@K for
-K in 1, 5, 10, 20.
+K in 1, 5, 10, 20. They are also broken down into **repeat** targets (played in the
+last 50 listens) and **new** ones (in the catalog but not played recently). The
+recent-repeat baseline can only win on repeats, so new songs are where audio
+similarity has to prove itself.
 
 ## Usage
 
@@ -70,6 +73,9 @@ python -m spotifysuggest.synthetic data/synthetic
 python -m spotifysuggest.evaluate --history data/synthetic --out runs/synthetic \
     --set 'models=[popularity,recent,cooccurrence,audio]' --set embeddings=data/synthetic/embeddings.npz
 
+# Hit@K curve and the repeat vs new breakdown
+python -m spotifysuggest.plot runs/baselines --out results
+
 pytest
 ```
 
@@ -86,6 +92,7 @@ spotifysuggest/
   data.py        export loading, sessions, local hour, skip filter, split, catalog
   models.py      the four scorers and the embedding loader
   evaluate.py    query loop, tie-aware metrics, bootstrap, CLI
+  plot.py        Hit@K curve, repeat vs new MRR with CIs
   synthetic.py   fake history for tests and dry runs
 configs/default.yaml
 tests/
@@ -102,4 +109,4 @@ tests/
   have none. The audio model ranks tracks without an embedding last, and reports
   coverage.
 - Spotify stores timestamps in UTC. They are converted to one fixed `timezone`
-  (America/Los_Angeles in the default config), so hours from travel are off.
+  (America/Chicago in the default config), so hours from travel are off.
