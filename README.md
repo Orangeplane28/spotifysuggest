@@ -118,6 +118,23 @@ sessions on one old playlist can dominate them (May 2026, for example).
 
 ![Month by month](results/over_time.png)
 
+**A few times it got it exactly right.** About 1% of the time the transition
+model's first guess is the song I played next. Three of those, from the test
+period:
+
+| When | Just played | Top 3 suggestions | Played next |
+|---|---|---|---|
+| Sunday 9:25, Jul 2025 | Dream On (Aerosmith) | Hotel California, Dust in the Wind, Everlong | Hotel California |
+| Saturday 0:24, Jul 2025 | My Demons (STARSET) | War of Change, Rise, Hail to the King | War of Change |
+| Sunday 22:41, Dec 2025 | Rain (Halo 3: ODST) | Subwoofer Lullaby, Fukashigi no Carte, Sweden | Subwoofer Lullaby |
+
+The model never sees the clock. It only knows, for example, that Hotel
+California followed Dream On 7 of the 117 times Dream On was followed by
+anything in training. The time pattern still shows up in the examples: classic
+rock on a Sunday morning, heavier rock after midnight, game and Minecraft
+soundtracks late on a Sunday night. That's what the audio model's hour term is
+meant to pick up.
+
 Taken together, the score is capped by catalog coverage (at most 54% of plays
 can be recommended at all), and within the catalog by transition sparsity. Both
 problems point to models that can score a song from its content instead of its
