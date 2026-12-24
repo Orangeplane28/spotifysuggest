@@ -5,7 +5,7 @@ import pytest
 
 from spotifysuggest.config import Config
 from spotifysuggest.evaluate import evaluate, iter_queries, run
-from spotifysuggest.plot import plot_by_target, plot_hit_curve
+from spotifysuggest.plot import plot_by_history, plot_by_target, plot_hit_curve, plot_over_time
 from spotifysuggest.synthetic import write_history
 
 
@@ -70,5 +70,7 @@ def test_plots_are_written(tmp_path):
     queries = pd.read_csv(tmp_path / "run" / "queries.csv")
     plot_hit_curve(report, tmp_path / "hit.png")
     plot_by_target(queries, tmp_path / "by_target.png")
-    assert (tmp_path / "hit.png").stat().st_size > 0
-    assert (tmp_path / "by_target.png").stat().st_size > 0
+    plot_by_history(queries, tmp_path / "by_history.png")
+    plot_over_time(queries, tmp_path / "over_time.png")
+    for name in ("hit", "by_target", "by_history", "over_time"):
+        assert (tmp_path / f"{name}.png").stat().st_size > 0

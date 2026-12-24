@@ -97,6 +97,11 @@ def evaluate(config: Config, listens: pd.DataFrame) -> tuple[pd.DataFrame, dict]
     models = {name: build_model(name, config, catalog).fit(train, len(catalog))
               for name in config.models}
 
+    # How many times each song was followed by another in a training session:
+    # how much the transition model knows about a given current song.
+    items, sessions = train["item"].to_numpy(), train["session"].to_numpy()
+    out_counts = np.bincount(items[:-1][sessions[1:] == sessions[:-1]], minlength=len(catalog))
+
     everything = pd.concat([train, test], ignore_index=True)
     history = max(config.recent_window, config.session_window)
     rows = []
@@ -108,6 +113,8 @@ def evaluate(config: Config, listens: pd.DataFrame) -> tuple[pd.DataFrame, dict]
             "track_id": everything["track_id"].iat[j],
             "cold": target < 0,
             "repeat": target >= 0 and target in ctx.recent[-config.recent_window:],
+            "month": everything["ts"].iat[j].strftime("%Y-%m"),
+            "current_out": int(out_counts[ctx.current]) if ctx.current >= 0 else 0,
         }
         for name, model in models.items():
             if target < 0:
