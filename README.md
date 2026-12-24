@@ -1,23 +1,33 @@
 # spotifysuggest
 
-Next-song prediction on my own Spotify history: about 125,000 plays from April
-2021 to December 2026. Given everything played up to time *t*, a model scores
-every song in a fixed catalog, and the evaluation records where the song I
-actually played at *t* ranks. The project started as a question about audio
-embeddings. The real data turned it into a study of how far listening behaviour
-alone can go, and why it often can't.
+Next-song prediction trained on my own Spotify history: about 125,000 plays from
+April 2021 to December 2026. For every test play, the model ranks all 12,093
+songs it knows and has to put the song I actually played next near the top.
+Some of its first guesses, from plays it never saw during training:
 
-The short version:
+| When | Just played | Top 3 suggestions | Played next |
+|---|---|---|---|
+| Sunday 9:25, Jul 2025 | Dream On (Aerosmith) | **Hotel California**, Dust in the Wind, Everlong | Hotel California |
+| Saturday 0:24, Jul 2025 | My Demons (STARSET) | **War of Change**, Rise, Hail to the King | War of Change |
+| Sunday 22:41, Dec 2025 | Rain (Halo 3: ODST) | **Subwoofer Lullaby**, Fukashigi no Carte, Sweden | Subwoofer Lullaby |
 
-- The best behaviour model, a first-order transition count, puts the right song
-  in the top 10 for 3.6% of plays. That's about 45x random guessing.
-- That number depends almost entirely on how well the current song is known. It
-  goes from 0.2% when the current song has no training transitions to 10.5% when
-  it has 20 or more.
-- The ceiling comes from the data, not the models. 46% of test plays are songs
-  that never appear in the four training years, and by mid-2026 that share
-  passes 70%.
-- Replaying recent songs is a weak strategy here. Only 3.7% of test plays were a
+The model never sees the clock, but the pattern is there anyway: classic rock on
+a Sunday morning, heavier rock after midnight, game soundtracks late on a Sunday
+night.
+
+What the numbers say:
+
+- **The first guess is right about 1% of the time.** With 12,093 candidates,
+  that's roughly 120x random guessing. The right song is in the top 10 for 3.6%
+  of plays, about 45x random.
+- **When the model knows the current song well, it does much better.** If the
+  current song was followed by something at least 20 times in training, the next
+  song is in the top 10 for 10.5% of plays and the top 20 for 15.6%. With no
+  history for the current song, that drops to 0.2%.
+- **Most misses come from new music, not from the model.** 46% of test plays are
+  songs that never appear in the four training years, and by mid-2026 that share
+  passes 70%. No history-based model can recommend a song it has never seen.
+- **Replaying recent songs barely helps here.** Only 3.7% of test plays were a
   song from my previous 50 plays.
 
 The audio model (cosine similarity over track embeddings) is implemented and
@@ -57,6 +67,33 @@ The transition counts are a sparse 12k × 12k matrix (`scipy.sparse`). `recent`
 and `cooccurrence` add a small popularity term, scaled to stay below their
 smallest real increment, so it only breaks ties. Songs without an embedding get
 `-inf` in the audio model.
+
+### How a prediction is made
+
+The strongest model treats listening as a first-order Markov chain over songs.
+From the training sessions it counts transitions `N[c, s]`, the number of times
+song `s` was played directly after song `c` within one session (pairs across a
+session break don't count). The maximum-likelihood estimate of the next-song
+distribution is then
+
+```
+P(next = s | current = c) = N[c, s] / sum over s' of N[c, s']
+```
+
+Ranking by `N[c, s]` gives the same order as ranking by this probability, so the
+model scores the whole catalog with one sparse row lookup. When `c` has no
+transitions, or two songs have the same count, a popularity term decides the
+order. It's scaled to `0.5 × count / max count`, which is always less than one
+transition, so it can break ties but never outvote a real transition. The final
+score vector is sorted and the top K songs are the prediction.
+
+`recent` estimates the same thing from the immediate past instead of from
+training. Each occurrence of `s` in the last 50 plays adds `0.9**age`, so a song
+played twice a few minutes ago beats one played once an hour ago. `audio`
+replaces counts with geometry: it L2-normalises the embeddings, builds three
+query vectors (current song, session mean, the mean training song for the local
+hour), and scores every song as a weighted sum of cosine similarities. That's a
+single matrix-vector product over the catalog.
 
 ## Evaluation protocol
 
@@ -117,23 +154,6 @@ Hit@10 drops from 5-7% to about 1%. Single months are noisy, because a few long
 sessions on one old playlist can dominate them (May 2026, for example).
 
 ![Month by month](results/over_time.png)
-
-**A few times it got it exactly right.** About 1% of the time the transition
-model's first guess is the song I played next. Three of those, from the test
-period:
-
-| When | Just played | Top 3 suggestions | Played next |
-|---|---|---|---|
-| Sunday 9:25, Jul 2025 | Dream On (Aerosmith) | Hotel California, Dust in the Wind, Everlong | Hotel California |
-| Saturday 0:24, Jul 2025 | My Demons (STARSET) | War of Change, Rise, Hail to the King | War of Change |
-| Sunday 22:41, Dec 2025 | Rain (Halo 3: ODST) | Subwoofer Lullaby, Fukashigi no Carte, Sweden | Subwoofer Lullaby |
-
-The model never sees the clock. It only knows, for example, that Hotel
-California followed Dream On 7 of the 117 times Dream On was followed by
-anything in training. The time pattern still shows up in the examples: classic
-rock on a Sunday morning, heavier rock after midnight, game and Minecraft
-soundtracks late on a Sunday night. That's what the audio model's hour term is
-meant to pick up.
 
 Taken together, the score is capped by catalog coverage (at most 54% of plays
 can be recommended at all), and within the catalog by transition sparsity. Both
