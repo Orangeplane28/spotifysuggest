@@ -1,97 +1,86 @@
 # spotifysuggest
 
-A next-song recommender built on my own Spotify listening history. Given what I'm
-listening to right now, it ranks every song I know and checks how close to the top
-the song I actually played next ends up.
+Next-song prediction on my own Spotify history: about 125,000 plays from April
+2021 to December 2026. Given everything played up to time *t*, a model scores
+every song in a fixed catalog, and the evaluation records where the song I
+actually played at *t* ranks. The project started as a question about audio
+embeddings. The real data turned it into a study of how far listening behaviour
+alone can go, and why it often can't.
 
-My guess going in was that I mostly replay songs I played recently, and that the
-open question would be whether knowing what songs sound like helps on top of that.
-The real data turned out differently: I rarely play a song that was in my last
-50 plays, and close to half of what I played in the test period was music I had
-never played before.
-The results section has the numbers.
+The short version:
 
-The pipeline, the three behaviour baselines and the evaluation run on my full
-history (about 125,000 plays from 2021 to 2026). The audio model is written and
-tested on fake data, but I haven't run it on real songs yet, because that needs
-the step that downloads audio clips and turns them into embeddings.
+- The best behaviour model, a first-order transition count, puts the right song
+  in the top 10 for 3.6% of plays. That's about 45x random guessing.
+- That number depends almost entirely on how well the current song is known. It
+  goes from 0.2% when the current song has no training transitions to 10.5% when
+  it has 20 or more.
+- The ceiling comes from the data, not the models. 46% of test plays are songs
+  that never appear in the four training years, and by mid-2026 that share
+  passes 70%.
+- Replaying recent songs is a weak strategy here. Only 3.7% of test plays were a
+  song from my previous 50 plays.
 
-## Data
+The audio model (cosine similarity over track embeddings) is implemented and
+tested, but it hasn't been run on real audio yet. See the end of the README.
 
-Spotify's "Extended streaming history" export (requested from the account privacy
-settings, takes a few days) is a set of JSON files with one record per play. I put
-them in `data/raw/`, which git ignores. The smaller basic export also loads, but
-it has no song IDs or skip flags, so it gives rougher data.
+## Data and preprocessing
 
-Plays are grouped into sessions, with a new session starting after a 30-minute
-break. Times are converted from UTC to Madison time for the time-of-day signal.
-Skipped plays (marked as skipped, or shorter than 30 seconds) are then removed.
-They're removed after the sessions are built, so a run of skips doesn't look like
-a break.
+Spotify's "Extended streaming history" export is a set of JSON files with one
+record per play: a UTC timestamp, milliseconds played, the track URI, and flags
+such as `skipped` and `shuffle`. `data.py` loads all of them, drops podcasts and
+duplicate records, and then does three things in this order:
+
+1. Splits plays into sessions at any gap longer than 30 minutes.
+2. Converts timestamps to local time (`America/Chicago` by default) for the
+   hour-of-day feature.
+3. Drops skips: plays marked `skipped` or shorter than 30 s.
+
+Sessions are cut before skips are removed, so a burst of skipped songs doesn't
+read as a break. After filtering, the history has 88,963 listens of 15,507
+distinct songs in 4,175 sessions (median length 11). About 62% of listens were
+on shuffle.
 
 ## Models
 
-There are three simple baselines and the audio model:
+Each model is fitted on the training listens and returns one score per catalog
+song for a query context (current song, the session so far, the last 50 plays,
+local hour):
 
-- `popularity`: my most-played songs.
-- `recent`: songs from my last 50 plays, with recent and repeated ones first.
-- `cooccurrence`: songs that usually came right after the current one.
-- `audio`: songs that sound like the current one, like the session so far, and
-  like what I usually play at this hour, weighted 0.5 / 0.3 / 0.2.
+| Model | Score for song *s* |
+|---|---|
+| `popularity` | training play count of *s* |
+| `recent` | `sum(0.9**age)` over occurrences of *s* in the last 50 plays |
+| `cooccurrence` | number of times *s* directly followed the current song in a training session |
+| `audio` | `0.5·cos(e_s, e_current) + 0.3·cos(e_s, mean session) + 0.2·cos(e_s, mean song at this hour)` |
 
-The audio model takes precomputed embeddings from an `.npz` file.
+The transition counts are a sparse 12k × 12k matrix (`scipy.sparse`). `recent`
+and `cooccurrence` add a small popularity term, scaled to stay below their
+smallest real increment, so it only breaks ties. Songs without an embedding get
+`-inf` in the audio model.
 
-## How it's evaluated
+## Evaluation protocol
 
-The first 80% of my history is used to fit the models and the last 20% is used
-for testing, split by time, so the models never see the future. Only songs heard
-in the first 80% can be recommended. A test song I'd never heard before counts as
-a miss, and the results say how often that happens. Every play that follows
-another one in the same session is a test case, and replaying a song counts as a
-correct answer.
+- **Split.** The last 20% of listens by time are held out, and whole sessions
+  go to the side where they start. Training covers April 2021 to June 2025
+  (71,200 listens). Testing covers late June 2025 to December 2026.
+- **Catalog.** The candidates are the 12,093 songs heard in training. Using the
+  full history instead would leak, since every model would only rank songs I'm
+  going to play. A test play of a song outside the catalog counts as a miss.
+- **Queries.** Every test listen with an earlier listen in the same session is
+  a query, 16,604 in total. The context may use any earlier play, train or test.
+  Model parameters come from training only.
+- **Ties.** If the target shares its score with *t* other songs and *g* songs
+  score higher, its position is uniform over `g+1 … g+t+1`. The metrics are
+  exact expectations under that distribution. For example, the expected
+  reciprocal rank is `(H(g+t+1) − H(g)) / (t+1)`, where `H` is the harmonic
+  number. A constant scorer therefore gets chance-level results, whatever the
+  sort order.
+- **Uncertainty.** Plays within a session are correlated, so 95% intervals come
+  from a bootstrap over sessions (1,000 resamples).
 
-For each test case I record where the right song ranked, and report the hit
-rate in the top 1, 5, 10 and 20, plus MRR (the average of 1 / rank). When
-several songs share the same score, the result is averaged over their possible
-orderings, so a model can't get lucky on how ties happen to be sorted. Results are also split into songs from my last 50
-plays and songs I hadn't played recently. The `recent` baseline can't do anything
-with the second group, so that's where the audio model has to show it's useful.
-Confidence intervals come from resampling whole sessions, because plays within a
-session aren't independent.
-
-## Running it
-
-```bash
-pip install -r requirements.txt
-python -m spotifysuggest.evaluate --config configs/default.yaml --out runs/baselines
-python -m spotifysuggest.plot runs/baselines --out results
-pytest
-```
-
-Each run saves its settings, a results table and the outcome of every test case
-to the output folder. The plot script draws the hit rate for each model against
-random guessing, and the comparison between recent and not-recent songs. Any
-setting in `configs/default.yaml` can be changed from the command line with
-`--set`, for example `--set test_fraction=0.1`. Without real data, the commands
-below run everything on a fake history:
-
-```bash
-python -m spotifysuggest.synthetic data/synthetic
-python -m spotifysuggest.evaluate --history data/synthetic --out runs/synthetic \
-    --set 'models=[popularity,recent,cooccurrence,audio]' --set embeddings=data/synthetic/embeddings.npz
-```
-
-The code lives in `spotifysuggest/`, one file per step: `config.py`, `data.py`,
-`models.py`, `evaluate.py`, `plot.py`, plus `synthetic.py` for the fake history.
-The tests check the metrics and models against small examples worked out by hand,
-and run the whole pipeline on fake data.
+The metrics are MRR over the full ranking and Hit@K for K = 1, 5, 10, 20.
 
 ## Results
-
-After removing skips, the history has about 89,000 listens across 4,175
-sessions. The split puts April 2021 to June 2025 in training (71,200 listens,
-12,093 distinct songs) and late June 2025 to December 2026 in testing, which
-gives 16,604 test cases.
 
 | Model | MRR (95% CI) | Hit@1 | Hit@5 | Hit@10 | Hit@20 |
 |---|---|---|---|---|---|
@@ -99,36 +88,85 @@ gives 16,604 test cases.
 | recent | 0.007 (0.006-0.009) | 0.003 | 0.006 | 0.012 | 0.024 |
 | cooccurrence | 0.020 (0.015-0.026) | 0.010 | 0.026 | 0.036 | 0.053 |
 
-Random guessing would put the right song in the top 10 about 0.08% of the time,
-so every baseline learns something. The scores are still low, and the main
-reason is the data itself: 46% of the songs I played in the test period never
-appear in training, so no model here could recommend them. Only 3.7% of test
-plays were a song from my previous 50 plays.
+Random guessing over 12,093 songs gives Hit@10 = 0.08%. All three models beat
+that clearly, and `cooccurrence` beats the other two with non-overlapping
+intervals (Hit@10 3.0-4.4%).
 
 ![Hit@K](results/hit_at_k.png)
 
+**The transition model is only as good as its counts.** Split by how many
+training transitions leave the current song, its Hit@10 is 0.2% at zero, 1.6% at
+1-4, 6.2% at 5-19 and 10.5% at 20 or more. Almost half the queries (7,653) start
+from a song with no outgoing transitions, almost always because the current
+song is itself new. In those cases the model falls back to popularity.
+
+![Hit@10 by how well the current song is known](results/by_history.png)
+
+**Repeats and new songs need different models.** On the 3.7% of plays that
+repeat something from the last 50, `recent` reaches 32% Hit@10, and on everything
+else it's useless. `cooccurrence` is the only model that works on songs I hadn't
+played recently (6.4% Hit@10 on those). This fits a shuffle-heavy listener whose
+playlists and albums still keep songs next to each other across years.
+
 ![Repeats vs new songs](results/by_target.png)
 
-The split between repeats and new songs shows what each baseline is good at.
-`recent` gets the right song into the top 10 for 32% of repeats and for none of
-the others, so it barely matters overall. `cooccurrence` is the only model that
-works on songs I hadn't played recently (6.4% top-10 on those), which fits how I
-listen: about 62% of plays are on shuffle, but playlists and albums still put
-songs next to each other in a way that seems to carry over from year to year. On songs
-that are in the catalog at all, it reaches 6.7% top-10.
+**The training period goes stale.** The models are fitted once, and the test
+period runs 18 months. In mid-2025 roughly a third of plays are songs never heard
+in training. By mid-2026 it's over 70%, and the transition model's monthly
+Hit@10 drops from 5-7% to about 1%. Single months are noisy, because a few long
+sessions on one old playlist can dominate them (May 2026, for example).
 
-So the bar for the audio model is clear. It has to beat `cooccurrence` on songs I
-hadn't played recently, and a content-based model could also rank songs that are
-missing from training, which none of these baselines can.
+![Month by month](results/over_time.png)
 
-## Limitations
+Taken together, the score is capped by catalog coverage (at most 54% of plays
+can be recommended at all), and within the catalog by transition sparsity. Both
+problems point to models that can score a song from its content instead of its
+history, which is what the audio model was built for.
 
-This is one person's listening, so the results say something about my habits,
-not about music recommendation in general. Only songs from the training period
-can be recommended, which caps every model at about 54% here. The same song
-released twice (single and album) has two IDs and counts as two songs. Spotify
-no longer gives developers audio previews, so the audio experiment needs clips
-from somewhere else, like the iTunes Search API, and some songs won't be found
-there. All times are converted to one time zone, but part of the history was
-recorded in another one, so the hour of day is off for those plays. That only
-affects the audio model.
+## Running it
+
+```bash
+pip install -r requirements.txt
+python -m spotifysuggest.evaluate --config configs/default.yaml --history data/raw --out runs/baselines
+python -m spotifysuggest.plot runs/baselines --out results
+pytest
+```
+
+Any field of `configs/default.yaml` can be overridden with `--set key=value`.
+Each run writes its config, `metrics.json`, a markdown table and a per-query
+`queries.csv`. For a dry run without real data, `python -m
+spotifysuggest.synthetic data/synthetic` writes a fake history and fake
+embeddings. The raw export stays in `data/`, which git ignores.
+
+The code is in `spotifysuggest/`, one file per step:
+
+```
+config.py     frozen dataclass, YAML, --set overrides
+data.py       export loading, sessions, local hour, skip filter, split, catalog
+models.py     the four scorers and the embedding loader
+evaluate.py   query loop, tie-aware metrics, session bootstrap, CLI
+plot.py       the figures above
+synthetic.py  fake history for tests and dry runs
+```
+
+There are 38 tests. They check the metrics against hand-computed values (ties
+included), every model on tiny examples, sessions, skips, time zones and the
+split, both export formats, and a full deterministic run on synthetic data.
+
+## Limitations and next steps
+
+- One listener, so these numbers describe my habits, not recommendation in
+  general.
+- The models are fitted once on the training period. Refitting monthly would be
+  fairer to all of them and would show how much of the decay is staleness
+  rather than taste drift.
+- The same song released twice (single and album) has two URIs and counts as
+  two songs, which slightly inflates the never-heard share.
+- All plays use one time zone, although part of the history was recorded in
+  another. This only affects the audio model's hour term.
+- **The audio experiment is the next step.** Spotify no longer gives developers
+  preview clips or audio features, so the plan is 30 s previews from the iTunes
+  Search API, embedded with a pretrained audio model. It has to beat
+  `cooccurrence` on songs where transition counts are thin. With the catalog
+  widened to every song that has an embedding, it could also rank songs never
+  played in training, which no model here can do.
