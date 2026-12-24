@@ -4,14 +4,17 @@ A next-song recommender built on my own Spotify listening history. Given what I'
 listening to right now, it ranks every song I know and checks how close to the top
 the song I actually played next ends up.
 
-Most of what I play is stuff I played recently, so just replaying recent songs is
-already a good predictor. What I want to find out is whether knowing what songs
-sound like helps on top of that, mainly for the songs I haven't played in a
-while.
+My guess going in was that I mostly replay songs I played recently, and that the
+open question would be whether knowing what songs sound like helps on top of that.
+The real data turned out differently: I rarely play a song that was in my last
+50 plays, and close to half of what I played in the test period was music I had
+never played before.
+The results section has the numbers.
 
-The pipeline and evaluation are done and tested on fake data. Real results are
-waiting on my Spotify export, and the step that downloads audio and turns it into
-embeddings isn't written yet.
+The pipeline, the three behaviour baselines and the evaluation run on my full
+history (about 125,000 plays from 2021 to 2026). The audio model is written and
+tested on fake data, but I haven't run it on real songs yet, because that needs
+the step that downloads audio clips and turns them into embeddings.
 
 ## Data
 
@@ -85,13 +88,47 @@ and run the whole pipeline on fake data.
 
 ## Results
 
-Pending the export.
+After removing skips, the history has about 89,000 listens across 4,175
+sessions. The split puts April 2021 to June 2025 in training (71,200 listens,
+12,093 distinct songs) and late June 2025 to December 2026 in testing, which
+gives 16,604 test cases.
+
+| Model | MRR (95% CI) | Hit@1 | Hit@5 | Hit@10 | Hit@20 |
+|---|---|---|---|---|---|
+| popularity | 0.007 (0.005-0.008) | 0.002 | 0.006 | 0.008 | 0.022 |
+| recent | 0.007 (0.006-0.009) | 0.003 | 0.006 | 0.012 | 0.024 |
+| cooccurrence | 0.020 (0.015-0.026) | 0.010 | 0.026 | 0.036 | 0.053 |
+
+Random guessing would put the right song in the top 10 about 0.08% of the time,
+so every baseline learns something. The scores are still low, and the main
+reason is the data itself: 46% of the songs I played in the test period never
+appear in training, so no model here could recommend them. Only 3.7% of test
+plays were a song from my previous 50 plays.
+
+![Hit@K](results/hit_at_k.png)
+
+![Repeats vs new songs](results/by_target.png)
+
+The split between repeats and new songs shows what each baseline is good at.
+`recent` gets the right song into the top 10 for 32% of repeats and for none of
+the others, so it barely matters overall. `cooccurrence` is the only model that
+works on songs I hadn't played recently (6.4% top-10 on those), which fits how I
+listen: about 62% of plays are on shuffle, but playlists and albums still put
+songs next to each other in a way that seems to carry over from year to year. On songs
+that are in the catalog at all, it reaches 6.7% top-10.
+
+So the bar for the audio model is clear. It has to beat `cooccurrence` on songs I
+hadn't played recently, and a content-based model could also rank songs that are
+missing from training, which none of these baselines can.
 
 ## Limitations
 
 This is one person's listening, so the results say something about my habits,
-not about music recommendation in general. Since only songs I already know can be
-recommended, there's a ceiling on how well any model can do. Spotify no longer
-gives developers audio previews, so I plan to get 30-second clips from iTunes
-instead, and some songs won't be found there. All times are converted to Madison
-time, so anything I played while travelling lands in the wrong hour.
+not about music recommendation in general. Only songs from the training period
+can be recommended, which caps every model at about 54% here. The same song
+released twice (single and album) has two IDs and counts as two songs. Spotify
+no longer gives developers audio previews, so the audio experiment needs clips
+from somewhere else, like the iTunes Search API, and some songs won't be found
+there. All times are converted to one time zone, but part of the history was
+recorded in another one, so the hour of day is off for those plays. That only
+affects the audio model.
